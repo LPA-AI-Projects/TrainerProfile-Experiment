@@ -158,6 +158,7 @@ def generate_profile(payload: GenerateProfileRequest, request: Request, db: Sess
         zoho_record_id=job.zoho_record_id,
         pdf_url=export.pdf_url,
         generated_profile=job.generated_profile,
+        zoho_upload=job.zoho_upload_result if job.zoho_upload_result else None,
     )
 
 
@@ -198,11 +199,13 @@ def get_profile_job(profile_ref: str, request: Request, db: Session = Depends(ge
         model_name=job.model_name,
         cv_path=job.cv_path,
         course_outline_paths=job.course_outline_paths,
+        course_outline_zoho_ids=job.course_outline_zoho_ids or [],
         generated_profile=job.generated_profile if job.generated_profile else None,
         pdf_url=pdf_url,
         export=export,
         error_message=job.error_message,
         pdf_generation_error=job.pdf_generation_error,
+        zoho_upload=job.zoho_upload_result if job.zoho_upload_result else None,
         created_at=job.created_at,
         updated_at=job.updated_at,
     )

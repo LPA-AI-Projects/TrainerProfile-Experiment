@@ -67,7 +67,12 @@ Sample request:
 ```json
 {
   "zoho_record_id": "ZOHO-TRN-1087",
-  "cv_path": "C:/data/trainer_cv.pdf",
+  "cv": "5725767000001234567",
+  "zoho_module": "Leads",
+  "zoho_pdf_field_api_name": "Generated_PDF",
+  "course_outline_zoho_ids": [
+    "5725767000007654321"
+  ],
   "course_outline_paths": [
     "C:/data/itil-course-outline.pdf",
     "C:/data/cobit-outline.docx"
@@ -76,6 +81,9 @@ Sample request:
   "model_name": "claude-sonnet-4-5"
 }
 ```
+
+The response remains backward compatible and now also includes optional `zoho_upload` metadata
+when Zoho upload flow is enabled.
 
 ### GET `/api/v1/profiles/{job_id}`
 

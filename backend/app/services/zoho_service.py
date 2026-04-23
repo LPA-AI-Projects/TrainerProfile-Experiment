@@ -1,5 +1,5 @@
 """
-Download CRM attachment bytes from Zoho using OAuth2 (refresh token or static access token).
+Download and upload Zoho CRM files using OAuth2.
 """
 
 from __future__ import annotations
@@ -30,13 +30,16 @@ def _accounts_host(dc: str) -> str:
     return f"https://accounts.zoho.{dc}"
 
 
-def _get_access_token() -> str:
+def _requests_module():
     try:
         import requests
     except ModuleNotFoundError as exc:
-        raise RuntimeError(
-            "Missing dependency 'requests'. Install backend requirements first."
-        ) from exc
+        raise RuntimeError("Missing dependency 'requests'. Install backend requirements first.") from exc
+    return requests
+
+
+def _get_access_token() -> str:
+    requests = _requests_module()
 
     settings = get_settings()
     static = (settings.zoho_access_token or "").strip()
@@ -88,22 +91,15 @@ def _get_access_token() -> str:
     )
 
 
-def download_crm_file_to_path(file_id: str, dest_dir: Path) -> Path:
+def download_zoho_file_to_path(file_id: str, dest_dir: Path, *, prefix: str = "zoho_file") -> Path:
     """
-    Download a CRM file by id (Zoho CRM /files?id=...) and write under dest_dir.
-
-    Returns absolute path to the saved file (extension guessed from Content-Type when possible).
+    Download a Zoho CRM file by id (`GET /crm/v2/files?id=...`) and save it under dest_dir.
     """
     file_id = (file_id or "").strip()
     if not file_id:
         raise ValueError("Zoho file id is empty")
-    try:
-        import requests
-    except ModuleNotFoundError as exc:
-        raise RuntimeError(
-            "Missing dependency 'requests'. Install backend requirements first."
-        ) from exc
 
+    requests = _requests_module()
     settings = get_settings()
     token = _get_access_token()
     base = _crm_api_host(settings.zoho_dc)
@@ -131,7 +127,159 @@ def download_crm_file_to_path(file_id: str, dest_dir: Path) -> Path:
     elif "plain" in ctype:
         ext = ".txt"
 
-    out = dest_dir / f"zoho_cv_{file_id}_{uuid.uuid4().hex[:10]}{ext}"
+    out = dest_dir / f"{prefix}_{file_id}_{uuid.uuid4().hex[:10]}{ext}"
     out.write_bytes(resp.content)
-    logger.info("Zoho CV downloaded file_id=%s bytes=%s path=%s", file_id, len(resp.content), out)
+    logger.info("Zoho file downloaded file_id=%s bytes=%s path=%s", file_id, len(resp.content), out)
     return out
+
+
+def download_crm_file_to_path(file_id: str, dest_dir: Path) -> Path:
+    """
+    Backward-compatible wrapper for CV file download.
+    """
+    return download_zoho_file_to_path(file_id, dest_dir, prefix="zoho_cv")
+
+
+def upload_attachment_to_record(*, module_api_name: str, record_id: str, file_path: Path) -> dict:
+    """
+    Upload a PDF as an attachment to the given Zoho record.
+    Endpoint: POST /crm/v8/{module}/{record_id}/Attachments
+    """
+    if not file_path.is_file():
+        raise FileNotFoundError(f"PDF file not found for Zoho attachment upload: {file_path}")
+
+    requests = _requests_module()
+    settings = get_settings()
+    token = _get_access_token()
+    base = _crm_api_host(settings.zoho_dc)
+    url = f"{base}/crm/v8/{module_api_name}/{record_id}/Attachments"
+    headers = {"Authorization": f"Zoho-oauthtoken {token}"}
+
+    with file_path.open("rb") as fh:
+        resp = requests.post(
+            url,
+            headers=headers,
+            files={"file": (file_path.name, fh, "application/pdf")},
+            timeout=120,
+        )
+
+    if not resp.ok:
+        logger.error(
+            "Zoho attachment upload failed module=%s record=%s status=%s body=%s",
+            module_api_name,
+            record_id,
+            resp.status_code,
+            (resp.text or "")[:800],
+        )
+    resp.raise_for_status()
+
+    payload = resp.json()
+    details = ((payload.get("data") or [{}])[0] or {}).get("details") or {}
+    attachment_id = str(details.get("id") or "").strip()
+    if not attachment_id:
+        raise RuntimeError("Zoho attachment upload response missing attachment id.")
+
+    logger.info(
+        "Zoho attachment uploaded module=%s record=%s attachment_id=%s",
+        module_api_name,
+        record_id,
+        attachment_id,
+    )
+    return {"attachment_id": attachment_id}
+
+
+def upload_file_to_zfs(*, file_path: Path) -> dict:
+    """
+    Upload a PDF to Zoho Files (ZFS) and return encrypted file id.
+    Endpoint: POST /crm/v8/files
+    """
+    if not file_path.is_file():
+        raise FileNotFoundError(f"PDF file not found for Zoho file upload: {file_path}")
+
+    requests = _requests_module()
+    settings = get_settings()
+    token = _get_access_token()
+    base = _crm_api_host(settings.zoho_dc)
+    url = f"{base}/crm/v8/files"
+    headers = {"Authorization": f"Zoho-oauthtoken {token}"}
+
+    with file_path.open("rb") as fh:
+        resp = requests.post(
+            url,
+            headers=headers,
+            files={"file": (file_path.name, fh, "application/pdf")},
+            timeout=120,
+        )
+
+    if not resp.ok:
+        logger.error(
+            "Zoho ZFS upload failed status=%s body=%s",
+            resp.status_code,
+            (resp.text or "")[:800],
+        )
+    resp.raise_for_status()
+
+    payload = resp.json()
+    details = ((payload.get("data") or [{}])[0] or {}).get("details") or {}
+    file_id = str(details.get("id") or "").strip()
+    if not file_id:
+        raise RuntimeError("Zoho files upload response missing encrypted file id.")
+
+    logger.info("Zoho file uploaded to ZFS file_id=%s", file_id)
+    return {"file_id": file_id}
+
+
+def update_record_file_field(
+    *,
+    module_api_name: str,
+    record_id: str,
+    field_api_name: str,
+    file_id: str,
+) -> dict:
+    """
+    Update a Zoho CRM file-upload field with the encrypted ZFS file id.
+    Endpoint: PUT /crm/v8/{module}/{record_id}
+    """
+    requests = _requests_module()
+    settings = get_settings()
+    token = _get_access_token()
+    base = _crm_api_host(settings.zoho_dc)
+    url = f"{base}/crm/v8/{module_api_name}/{record_id}"
+    headers = {"Authorization": f"Zoho-oauthtoken {token}"}
+    body = {
+        "data": [
+            {
+                field_api_name: [
+                    {"File_Id__s": file_id},
+                ]
+            }
+        ]
+    }
+
+    resp = requests.put(url, headers=headers, json=body, timeout=120)
+    if not resp.ok:
+        logger.error(
+            "Zoho record file field update failed module=%s record=%s field=%s status=%s body=%s",
+            module_api_name,
+            record_id,
+            field_api_name,
+            resp.status_code,
+            (resp.text or "")[:800],
+        )
+    resp.raise_for_status()
+
+    payload = resp.json()
+    entry = (payload.get("data") or [{}])[0] or {}
+    status = str(entry.get("status") or "").lower()
+    code = str(entry.get("code") or "")
+    if status != "success" and code.upper() != "SUCCESS":
+        message = str(entry.get("message") or "Unknown Zoho file-field update error")
+        raise RuntimeError(f"Zoho record file field update failed: {message}")
+
+    logger.info(
+        "Zoho record file field updated module=%s record=%s field=%s",
+        module_api_name,
+        record_id,
+        field_api_name,
+    )
+    return {"status": "success"}
